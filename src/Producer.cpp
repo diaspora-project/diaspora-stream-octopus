@@ -75,7 +75,11 @@ void OctopusProducer::MessageDeliveryCallback(
         return;
     }
 
-    *(msg->result) = static_cast<diaspora::EventID>(rkmessage->offset);
+    if(rkmessage->err)
+        *(msg->result) = diaspora::Exception{
+            "Could not deliver message: " + std::string{rd_kafka_err2str(rkmessage->err)}};
+    else
+        *(msg->result) = static_cast<diaspora::EventID>(rkmessage->offset);
     delete msg;
 }
 
