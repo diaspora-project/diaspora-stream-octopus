@@ -133,7 +133,7 @@ static inline void applyAwsAuthIfConfigured(rd_kafka_conf_t* conf, const nlohman
     }
 #else
     (void)conf;
-    (void)kafka_config;
+    (void)config;
 #endif
 }
 
