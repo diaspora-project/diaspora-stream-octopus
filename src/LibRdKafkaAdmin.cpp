@@ -331,8 +331,6 @@ std::vector<std::string> LibRdKafkaAdmin::readFullTopic(std::string_view name) c
         return {};
 
     // Create a consumer to read the messages using the simple (legacy) API.
-    // We manually set the OAUTHBEARER token since the automatic callback
-    // may not fire for subsequent rd_kafka_t instances in the same process.
     char errstr[512];
     KafkaConf conf{m_config["kafka"]};
     auto kconf = conf.dup();

@@ -17,7 +17,10 @@ public:
         int64_t expiration_ms;
     };
 
-    AwsMskIamSigner(const std::string &region, int64_t expiration_seconds = 900);
+    AwsMskIamSigner(const std::string &region,
+                    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider =
+                        std::make_shared<Aws::Auth::EnvironmentAWSCredentialsProvider>(),
+                    int64_t expiration_seconds = 900);
     Token generateToken() const;
 
 private:

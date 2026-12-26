@@ -47,15 +47,17 @@ static std::string base64UrlEncode(const std::string &input)
     return output;
 }
 
-AwsMskIamSigner::AwsMskIamSigner(const std::string &region, int64_t expiration_seconds)
+AwsMskIamSigner::AwsMskIamSigner(const std::string &region,
+                                 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
+                                 int64_t expiration_seconds)
     : url("https://kafka." + region + ".amazonaws.com/"), expiration_seconds(expiration_seconds)
+    , credentials_provider(credentials_provider)
 {
     ensureAwsSdkInitialized();
 
     Aws::Client::ClientConfiguration config;
     config.region = region;
 
-    credentials_provider = std::make_shared<Aws::Auth::EnvironmentAWSCredentialsProvider>();
     signer = std::make_shared<Aws::Client::AWSAuthV4Signer>(
         credentials_provider,
         "kafka-cluster",

@@ -9,11 +9,36 @@
 
 #ifdef OCTOPUS_HAS_AWS
 #include "AwsMskIamSigner.hpp"
+#include "OctopusAdmin.hpp"
 #endif
 
 namespace octopus {
 
 #ifdef OCTOPUS_HAS_AWS
+/**
+ * @brief Generates a token for AWS MSK IAM authentication.
+ *
+ * With an "octopus" object in the configuration, a new key from the Octopus
+ * service signs it. Otherwise the AWS key from the environment does.
+ *
+ * @param config The top-level JSON configuration object
+ */
+static inline AwsMskIamSigner::Token generateAwsMskIamToken(const nlohmann::json& config) {
+    auto region = config["aws_msk_iam"]["region"].get<std::string>();
+    if (!config.contains("octopus"))
+        return AwsMskIamSigner{region}.generateToken();
+
+    auto key = OctopusAdmin{config, ""}.createKey();
+    auto credentials = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>(
+        key["access_key"].get<std::string>(),
+        key["secret_key"].get<std::string>(),
+        key["session_token"].get<std::string>());
+    auto token = AwsMskIamSigner{region, credentials}.generateToken();
+    // librdkafka asks for the next token before this one expires
+    token.expiration_ms = key["expires_at"].get<int64_t>() * 1000;
+    return token;
+}
+
 /**
  * @brief Sets up AWS MSK IAM authentication for a Kafka configuration.
  *
@@ -21,9 +46,10 @@ namespace octopus {
  * for AWS MSK IAM authentication and sets up the OAuth token refresh callback.
  *
  * @param conf The Kafka configuration object to modify
- * @param region The AWS region for the MSK cluster
+ * @param config The top-level JSON configuration object. The callback uses it,
+ *        so it has to outlive the rd_kafka_t instance.
  */
-static inline void setupAwsMskIamAuth(rd_kafka_conf_t* conf, const std::string& region) {
+static inline void setupAwsMskIamAuth(rd_kafka_conf_t* conf, const nlohmann::json& config) {
     char errstr[512];
 
     // Set security protocol and SASL mechanism
@@ -38,18 +64,15 @@ static inline void setupAwsMskIamAuth(rd_kafka_conf_t* conf, const std::string& 
     }
 
     // Set up the OAuth bearer token refresh callback
-    // We capture the region by value in a heap-allocated string that will live
-    // for the lifetime of the configuration
-    auto region_ptr = new std::string(region);
+    // The background thread will run it, see setAwsOauthTokenIfConfigured
+    rd_kafka_conf_enable_sasl_queue(conf, 1);
 
     rd_kafka_conf_set_oauthbearer_token_refresh_cb(
         conf,
         [](rd_kafka_t* rk, const char* oauthbearer_config, void* opaque) {
             (void)oauthbearer_config; // Unused parameter
             try {
-                std::string* region = static_cast<std::string*>(opaque);
-                AwsMskIamSigner signer(*region);
-                auto token = signer.generateToken();
+                auto token = generateAwsMskIamToken(*static_cast<const nlohmann::json*>(opaque));
                 char errstr_token[512];
                 rd_kafka_resp_err_t err = rd_kafka_oauthbearer_set_token(
                     rk,
@@ -68,8 +91,8 @@ static inline void setupAwsMskIamAuth(rd_kafka_conf_t* conf, const std::string& 
         }
     );
 
-    // Set the opaque pointer to our region string
-    rd_kafka_conf_set_opaque(conf, region_ptr);
+    // Set the opaque pointer to our configuration
+    rd_kafka_conf_set_opaque(conf, const_cast<nlohmann::json*>(&config));
 }
 #endif
 
@@ -102,8 +125,7 @@ static inline void applyAwsAuthIfConfigured(rd_kafka_conf_t* conf, const nlohman
         const auto& aws_config = config["aws_msk_iam"];
 
         if (aws_config.contains("region") && aws_config["region"].is_string()) {
-            std::string region = aws_config["region"].get<std::string>();
-            setupAwsMskIamAuth(conf, region);
+            setupAwsMskIamAuth(conf, config);
         } else {
             throw diaspora::Exception{
                 "AWS MSK IAM configuration requires a 'region' field"};
@@ -116,9 +138,9 @@ static inline void applyAwsAuthIfConfigured(rd_kafka_conf_t* conf, const nlohman
 }
 
 /**
- * @brief Immediately sets the OAUTHBEARER token on an rd_kafka_t instance.
- * This is needed because librdkafka's automatic token refresh callback may
- * not fire reliably for all rd_kafka_t instances in the same process.
+ * @brief Lets the background thread of an rd_kafka_t instance set its
+ * OAUTHBEARER token, now and each time before it expires. Otherwise the refresh
+ * callback fires only while the application polls the instance.
  */
 static inline void setAwsOauthTokenIfConfigured(rd_kafka_t* rk, const nlohmann::json& config) {
 #ifdef OCTOPUS_HAS_AWS
@@ -126,18 +148,10 @@ static inline void setAwsOauthTokenIfConfigured(rd_kafka_t* rk, const nlohmann::
         config.contains("aws_msk_iam") &&
         config["aws_msk_iam"].is_object()) {
 
-        const auto& aws_config = config["aws_msk_iam"];
-        if (aws_config.contains("region") && aws_config["region"].is_string()) {
-            std::string region = aws_config["region"].get<std::string>();
-            AwsMskIamSigner signer(region);
-            auto token = signer.generateToken();
-            char errstr_token[512];
-            rd_kafka_resp_err_t err = rd_kafka_oauthbearer_set_token(
-                rk, token.token.c_str(), token.expiration_ms,
-                "", nullptr, 0, errstr_token, sizeof(errstr_token));
-            if (err != RD_KAFKA_RESP_ERR_NO_ERROR)
-                throw diaspora::Exception{
-                    "Failed to set OAUTHBEARER token: " + std::string{errstr_token}};
+        if (auto err = rd_kafka_sasl_background_callbacks_enable(rk)) {
+            std::string errstr = rd_kafka_error_string(err);
+            rd_kafka_error_destroy(err);
+            throw diaspora::Exception{"Failed to set OAUTHBEARER token: " + errstr};
         }
     }
 #else
