@@ -61,7 +61,8 @@ When authentication is configured:
    - Sets the token for Kafka authentication
    - Handles token refresh automatically (default 900 seconds expiration)
 
-3. The callback uses AWS credentials from the environment:
+3. If the configuration has an `octopus` object, each token gets a new temporary key
+   from the Octopus service. Otherwise the callback uses AWS credentials from the environment:
    - `AWS_ACCESS_KEY_ID`
    - `AWS_SECRET_ACCESS_KEY`
    - `AWS_SESSION_TOKEN` (optional, for temporary credentials)

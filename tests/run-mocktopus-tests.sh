@@ -23,78 +23,35 @@ fail() {
     echo "        $2"
 }
 
-assert_status() {
+assert_topic_listed() {
     local test_name="$1"
     local body="$2"
-    local expected_status="$3"
-    local actual_status
-    actual_status=$(echo "$body" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status',''))" 2>/dev/null)
-    if [ "$actual_status" = "$expected_status" ]; then
-        pass "$test_name"
-    else
-        fail "$test_name" "expected status='$expected_status', got status='$actual_status', body=$body"
-    fi
-}
-
-assert_json_field() {
-    local test_name="$1"
-    local body="$2"
-    local field="$3"
-    local expected="$4"
-    local actual
-    actual=$(echo "$body" | python3 -c "import sys,json; print(json.load(sys.stdin).get('$field',''))" 2>/dev/null)
-    if [ "$actual" = "$expected" ]; then
-        pass "$test_name"
-    else
-        fail "$test_name" "expected $field='$expected', got $field='$actual'"
-    fi
-}
-
-assert_json_contains() {
-    local test_name="$1"
-    local body="$2"
-    local field="$3"
-    local value="$4"
+    local topic="$3"
     local found
     found=$(echo "$body" | python3 -c "
 import sys, json
-data = json.load(sys.stdin)
-val = data.get('$field', [])
-if isinstance(val, dict):
-    print('$value' in val)
-elif isinstance(val, list):
-    print('$value' in val)
-else:
-    print(False)
+print('$topic' in [t['name'] for t in json.load(sys.stdin)['topics']])
 " 2>/dev/null)
     if [ "$found" = "True" ]; then
         pass "$test_name"
     else
-        fail "$test_name" "'$value' not found in '$field', body=$body"
+        fail "$test_name" "'$topic' not listed, body=$body"
     fi
 }
 
-assert_json_not_contains() {
+assert_topic_not_listed() {
     local test_name="$1"
     local body="$2"
-    local field="$3"
-    local value="$4"
+    local topic="$3"
     local found
     found=$(echo "$body" | python3 -c "
 import sys, json
-data = json.load(sys.stdin)
-val = data.get('$field', [])
-if isinstance(val, dict):
-    print('$value' in val)
-elif isinstance(val, list):
-    print('$value' in val)
-else:
-    print(False)
+print('$topic' in [t['name'] for t in json.load(sys.stdin)['topics']])
 " 2>/dev/null)
     if [ "$found" = "False" ]; then
         pass "$test_name"
     else
-        fail "$test_name" "'$value' should not be in '$field', body=$body"
+        fail "$test_name" "'$topic' should not be listed, body=$body"
     fi
 }
 
@@ -156,27 +113,24 @@ echo "==> mocktopus running on port $MOCKTOPUS_PORT (PID $MOCKTOPUS_PID)"
 # Run tests
 # ============================================================
 
-NS="test-ns"
-TOPIC1="alpha"
-TOPIC2="beta"
+TOPIC1="test-ns.alpha"
+TOPIC2="test-ns.beta"
 
 echo ""
 echo "================================================"
-echo "Test: Empty namespace listing"
+echo "Test: Empty topic listing"
 echo "================================================"
 
-BODY=$(curl -s "$BASE_URL/api/v3/namespace")
-assert_status "GET namespace returns success" "$BODY" "success"
-assert_json_not_contains "namespace '$NS' absent initially" "$BODY" "namespaces" "$NS"
+BODY=$(curl -s "$BASE_URL/api/v4/topics")
+assert_topic_not_listed "$TOPIC1 absent initially" "$BODY" "$TOPIC1"
 
 echo ""
 echo "================================================"
 echo "Test: Create first topic"
 echo "================================================"
 
-BODY=$(curl -s -X POST "$BASE_URL/api/v3/$NS/$TOPIC1")
-assert_status "POST create $TOPIC1 returns success" "$BODY" "success"
-assert_json_field "POST create $TOPIC1 has message" "$BODY" "message" "Topic $TOPIC1 created in $NS"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$BASE_URL/api/v4/topics/$TOPIC1")
+assert_http_code "PUT $TOPIC1 returns 201" "$HTTP_CODE" "201"
 
 # Allow Kafka metadata to propagate
 sleep 2
@@ -186,9 +140,8 @@ echo "================================================"
 echo "Test: Create second topic"
 echo "================================================"
 
-BODY=$(curl -s -X POST "$BASE_URL/api/v3/$NS/$TOPIC2")
-assert_status "POST create $TOPIC2 returns success" "$BODY" "success"
-assert_json_contains "POST create $TOPIC2 lists $TOPIC2" "$BODY" "topics" "$TOPIC2"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$BASE_URL/api/v4/topics/$TOPIC2")
+assert_http_code "PUT $TOPIC2 returns 201" "$HTTP_CODE" "201"
 
 sleep 2
 
@@ -197,39 +150,25 @@ echo "================================================"
 echo "Test: List topics after creation"
 echo "================================================"
 
-BODY=$(curl -s "$BASE_URL/api/v3/namespace")
-assert_status "GET namespace returns success" "$BODY" "success"
-assert_json_contains "namespace '$NS' present" "$BODY" "namespaces" "$NS"
-
-# Verify both topics are listed under the namespace
-TOPICS_CHECK=$(echo "$BODY" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-ns_topics = data.get('namespaces', {}).get('$NS', [])
-print('$TOPIC1' in ns_topics and '$TOPIC2' in ns_topics)
-" 2>/dev/null)
-if [ "$TOPICS_CHECK" = "True" ]; then
-    pass "Both $TOPIC1 and $TOPIC2 listed in namespace"
-else
-    fail "Both topics listed in namespace" "body=$BODY"
-fi
+BODY=$(curl -s "$BASE_URL/api/v4/topics")
+assert_topic_listed "$TOPIC1 listed" "$BODY" "$TOPIC1"
+assert_topic_listed "$TOPIC2 listed" "$BODY" "$TOPIC2"
 
 echo ""
 echo "================================================"
-echo "Test: Create duplicate topic (should fail)"
+echo "Test: Create duplicate topic (should change nothing)"
 echo "================================================"
 
-HTTP_CODE=$(curl -s -o /tmp/mocktopus_dup.json -w "%{http_code}" -X POST "$BASE_URL/api/v3/$NS/$TOPIC1")
-assert_http_code "POST duplicate topic returns 500" "$HTTP_CODE" "500"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$BASE_URL/api/v4/topics/$TOPIC1")
+assert_http_code "PUT duplicate topic returns 204" "$HTTP_CODE" "204"
 
 echo ""
 echo "================================================"
 echo "Test: Delete first topic"
 echo "================================================"
 
-BODY=$(curl -s -X DELETE "$BASE_URL/api/v3/$NS/$TOPIC1")
-assert_status "DELETE $TOPIC1 returns success" "$BODY" "success"
-assert_json_field "DELETE $TOPIC1 has message" "$BODY" "message" "Topic $TOPIC1 deleted from $NS"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE_URL/api/v4/topics/$TOPIC1")
+assert_http_code "DELETE $TOPIC1 returns 204" "$HTTP_CODE" "204"
 
 sleep 2
 
@@ -238,63 +177,35 @@ echo "================================================"
 echo "Test: List topics after deletion"
 echo "================================================"
 
-BODY=$(curl -s "$BASE_URL/api/v3/namespace")
-assert_status "GET namespace returns success" "$BODY" "success"
-
-NS_TOPICS=$(echo "$BODY" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-ns_topics = data.get('namespaces', {}).get('$NS', [])
-has_alpha = '$TOPIC1' in ns_topics
-has_beta = '$TOPIC2' in ns_topics
-print(f'{has_alpha},{has_beta}')
-" 2>/dev/null)
-if [ "$NS_TOPICS" = "False,True" ]; then
-    pass "$TOPIC1 removed, $TOPIC2 still present"
-else
-    fail "$TOPIC1 removed, $TOPIC2 still present" "got $NS_TOPICS, body=$BODY"
-fi
+BODY=$(curl -s "$BASE_URL/api/v4/topics")
+assert_topic_not_listed "$TOPIC1 removed" "$BODY" "$TOPIC1"
+assert_topic_listed "$TOPIC2 still present" "$BODY" "$TOPIC2"
 
 echo ""
 echo "================================================"
-echo "Test: Delete non-existent topic (should succeed)"
+echo "Test: Delete non-existent topic (should fail)"
 echo "================================================"
 
-BODY=$(curl -s -X DELETE "$BASE_URL/api/v3/$NS/no-such-topic")
-assert_status "DELETE non-existent topic returns success" "$BODY" "success"
-
-echo ""
-echo "================================================"
-echo "Test: Recreate topic"
-echo "================================================"
-
-BODY=$(curl -s -X PUT "$BASE_URL/api/v3/$NS/$TOPIC2/recreate")
-assert_status "PUT recreate $TOPIC2 returns success" "$BODY" "success"
-assert_json_field "PUT recreate has message" "$BODY" "message" "Topic recreated"
-
-sleep 2
-
-BODY=$(curl -s "$BASE_URL/api/v3/namespace")
-assert_json_contains "Recreated $TOPIC2 still listed" "$BODY" "namespaces" "$NS"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE_URL/api/v4/topics/test-ns.no-such-topic")
+assert_http_code "DELETE non-existent topic returns 404" "$HTTP_CODE" "404"
 
 echo ""
 echo "================================================"
 echo "Test: Clean up — delete remaining topic"
 echo "================================================"
 
-BODY=$(curl -s -X DELETE "$BASE_URL/api/v3/$NS/$TOPIC2")
-assert_status "DELETE $TOPIC2 returns success" "$BODY" "success"
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE_URL/api/v4/topics/$TOPIC2")
+assert_http_code "DELETE $TOPIC2 returns 204" "$HTTP_CODE" "204"
 
 sleep 2
 
 echo ""
 echo "================================================"
-echo "Test: Namespace empty after full cleanup"
+echo "Test: No topics after full cleanup"
 echo "================================================"
 
-BODY=$(curl -s "$BASE_URL/api/v3/namespace")
-assert_status "GET namespace returns success" "$BODY" "success"
-assert_json_not_contains "namespace '$NS' absent after cleanup" "$BODY" "namespaces" "$NS"
+BODY=$(curl -s "$BASE_URL/api/v4/topics")
+assert_topic_not_listed "$TOPIC2 absent after cleanup" "$BODY" "$TOPIC2"
 
 # ============================================================
 # Cleanup

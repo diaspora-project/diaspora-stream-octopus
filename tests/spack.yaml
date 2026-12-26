@@ -27,6 +27,10 @@ spack:
     kafka:
       require:
       - "@2.13-4.1.0:"
+    # aws-sdk-cpp 1.11.144 does not compile with OpenSSL 4
+    openssl:
+      require:
+      - "@3"
     diaspora-stream-api:
       require:
       - "@0.5.1:"

@@ -70,6 +70,9 @@ std::string OctopusAdmin::performRequest(const std::string& method, const std::s
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+    // Without a limit, one lost reply would stop the renewal of keys for good
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
     struct curl_slist* headers = nullptr;
     headers = curl_slist_append(headers, ("subject: " + m_subject).c_str());
@@ -97,24 +100,19 @@ std::string OctopusAdmin::performRequest(const std::string& method, const std::s
 }
 
 std::vector<std::string> OctopusAdmin::fetchTopicsForNamespace() const {
-    auto response = performRequest("GET", "/api/v3/namespace");
+    auto response = performRequest("GET", "/api/v4/topics");
 
     auto json = nlohmann::json::parse(response);
-    if(!json.contains("namespaces") || !json["namespaces"].is_object())
-        throw diaspora::Exception{"Unexpected response format from namespace API"};
+    if(!json.contains("topics") || !json["topics"].is_array())
+        throw diaspora::Exception{"Unexpected response format from topics API"};
 
-    auto& namespaces = json["namespaces"];
-    if(!namespaces.contains(m_namespace))
-        return {};
-
-    auto& topics_json = namespaces[m_namespace];
-    if(!topics_json.is_array())
-        return {};
-
+    auto ns_prefix = m_namespace + ".";
     std::vector<std::string> topics;
-    for(auto& t : topics_json) {
-        if(!t.is_string()) continue;
-        auto name = t.get<std::string>();
+    for(auto& t : json["topics"]) {
+        auto name = t["name"].get<std::string>();
+        // Filter out topics of other namespaces
+        if(name.rfind(ns_prefix, 0) != 0) continue;
+        name = name.substr(ns_prefix.size());
         // Filter out info topics
         if(name.rfind(m_info_topic_prefix, 0) == 0) continue;
         topics.push_back(std::move(name));
@@ -124,8 +122,15 @@ std::vector<std::string> OctopusAdmin::fetchTopicsForNamespace() const {
 
 void OctopusAdmin::createTopics(const std::vector<TopicSpec>& topics) const {
     for(auto& spec : topics) {
-        performRequest("POST", "/api/v3/" + m_namespace + "/" + spec.name);
+        // The service would accept a topic that exists already
+        if(topicExists(spec.name))
+            throw diaspora::Exception{"Topic \"" + spec.name + "\" already exists"};
+        performRequest("PUT", "/api/v4/topics/" + m_namespace + "." + spec.name);
     }
+}
+
+nlohmann::json OctopusAdmin::createKey() const {
+    return nlohmann::json::parse(performRequest("POST", "/api/v4/key"));
 }
 
 bool OctopusAdmin::topicExists(std::string_view name) const {

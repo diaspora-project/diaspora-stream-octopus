@@ -1,6 +1,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <librdkafka/rdkafka.h>
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -8,7 +9,6 @@
 #include <getopt.h>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 using json = nlohmann::json;
@@ -200,21 +200,12 @@ static std::vector<std::string> listAllKafkaTopics(const std::string& bootstrap_
 }
 
 // ---------------------------------------------------------------------------
-// Namespace helper
+// Topic helper
 // ---------------------------------------------------------------------------
 
-static std::vector<std::string> listTopicsInNamespace(const std::string& bootstrap_servers,
-                                                      const std::string& ns) {
-    auto all_topics = listAllKafkaTopics(bootstrap_servers);
-    std::string ns_prefix = ns + ".";
-    std::string info_prefix = ns + ".__info_";
-    std::vector<std::string> result;
-    for (auto& kafka_topic : all_topics) {
-        if (kafka_topic.rfind(ns_prefix, 0) != 0) continue;
-        if (kafka_topic.rfind(info_prefix, 0) == 0) continue;
-        result.push_back(kafka_topic.substr(ns_prefix.size()));
-    }
-    return result;
+static bool kafkaTopicExists(const std::string& bootstrap_servers, const std::string& name) {
+    auto topics = listAllKafkaTopics(bootstrap_servers);
+    return std::find(topics.begin(), topics.end(), name) != topics.end();
 }
 
 // ---------------------------------------------------------------------------
@@ -254,109 +245,61 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // GET /api/v3/namespace — list all topics grouped by namespace
-    svr.Get("/api/v3/namespace", [&kafka_bootstrap](const httplib::Request& /*req*/,
-                                                     httplib::Response& res) {
+    // GET /api/v4/topics — list all topics
+    svr.Get("/api/v4/topics", [&kafka_bootstrap](const httplib::Request& /*req*/,
+                                                 httplib::Response& res) {
         try {
-            auto all_topics = listAllKafkaTopics(kafka_bootstrap);
-            std::unordered_map<std::string, std::vector<std::string>> namespaces;
-
-            for (auto& kafka_topic : all_topics) {
+            json topics = json::array();
+            for (auto& kafka_topic : listAllKafkaTopics(kafka_bootstrap)) {
                 // Skip Kafka internal topics
                 if (kafka_topic.rfind("__", 0) == 0) continue;
-
-                auto dot_pos = kafka_topic.find('.');
-                if (dot_pos == std::string::npos) continue;
-
-                auto ns = kafka_topic.substr(0, dot_pos);
-                auto topic_name = kafka_topic.substr(dot_pos + 1);
-
-                // Skip __info_ topics
-                if (topic_name.rfind("__info_", 0) == 0) continue;
-
-                namespaces[ns].push_back(topic_name);
+                topics.push_back({{"name", kafka_topic}, {"num_partitions", 1}, {"access", "owner"}});
             }
+            json response = {{"topics", topics}};
+            res.set_content(response.dump(), "application/json");
+        } catch (const std::exception& e) {
+            json err = {{"code", "UPSTREAM_FAILED"}, {"message", e.what()}};
+            res.status = 502;
+            res.set_content(err.dump(), "application/json");
+        }
+    });
 
-            json ns_json = json::object();
-            for (auto& [ns, topics] : namespaces) {
-                ns_json[ns] = topics;
+    // PUT /api/v4/topics/:topic — create topic, unless it exists
+    svr.Put("/api/v4/topics/:topic", [&kafka_bootstrap](const httplib::Request& req,
+                                                        httplib::Response& res) {
+        try {
+            auto topic = req.path_params.at("topic");
+            if (kafkaTopicExists(kafka_bootstrap, topic)) {
+                res.status = 204;
+                return;
             }
-
-            std::string msg = "Found " + std::to_string(namespaces.size()) + " namespaces";
-            json response = {{"status", "success"}, {"message", msg}, {"namespaces", ns_json}};
-            res.set_content(response.dump(), "application/json");
-        } catch (const std::exception& e) {
-            json err = {{"status", "error"}, {"message", e.what()}};
-            res.status = 500;
-            res.set_content(err.dump(), "application/json");
-        }
-    });
-
-    // POST /api/v3/:namespace/:topic — create topic
-    svr.Post("/api/v3/:namespace/:topic", [&kafka_bootstrap](const httplib::Request& req,
-                                                              httplib::Response& res) {
-        try {
-            auto ns = req.path_params.at("namespace");
-            auto topic = req.path_params.at("topic");
-
-            std::string kafka_topic = ns + "." + topic;
-
             createKafkaTopics(kafka_bootstrap, {
-                {kafka_topic, 1, 1}
+                {topic, 1, 1}
             });
-
-            auto ns_topics = listTopicsInNamespace(kafka_bootstrap, ns);
-            std::string msg = "Topic " + topic + " created in " + ns;
-            json response = {{"status", "success"}, {"message", msg}, {"topics", ns_topics}};
-            res.set_content(response.dump(), "application/json");
+            res.status = 201;
         } catch (const std::exception& e) {
-            json err = {{"status", "error"}, {"message", e.what()}};
-            res.status = 500;
+            json err = {{"code", "UPSTREAM_FAILED"}, {"message", e.what()}};
+            res.status = 502;
             res.set_content(err.dump(), "application/json");
         }
     });
 
-    // DELETE /api/v3/:namespace/:topic — delete topic
-    svr.Delete("/api/v3/:namespace/:topic", [&kafka_bootstrap](const httplib::Request& req,
-                                                                httplib::Response& res) {
+    // DELETE /api/v4/topics/:topic — delete topic
+    svr.Delete("/api/v4/topics/:topic", [&kafka_bootstrap](const httplib::Request& req,
+                                                           httplib::Response& res) {
         try {
-            auto ns = req.path_params.at("namespace");
             auto topic = req.path_params.at("topic");
-
-            std::string kafka_topic = ns + "." + topic;
-
-            deleteKafkaTopics(kafka_bootstrap, {kafka_topic});
-
-            auto ns_topics = listTopicsInNamespace(kafka_bootstrap, ns);
-            std::string msg = "Topic " + topic + " deleted from " + ns;
-            json response = {{"status", "success"}, {"message", msg}, {"topics", ns_topics}};
-            res.set_content(response.dump(), "application/json");
+            if (!kafkaTopicExists(kafka_bootstrap, topic)) {
+                json err = {{"code", "NOT_FOUND"}, {"message", topic + " does not exist"}};
+                res.status = 404;
+                res.set_content(err.dump(), "application/json");
+                return;
+            }
+            deleteKafkaTopics(kafka_bootstrap, {topic});
+            res.status = 204;
         } catch (const std::exception& e) {
-            json err = {{"status", "error"}, {"message", e.what()}};
-            res.status = 500;
-            res.set_content(err.dump(), "application/json");
-        }
-    });
-
-    // PUT /api/v3/:namespace/:topic/recreate — delete and recreate topic
-    svr.Put("/api/v3/:namespace/:topic/recreate", [&kafka_bootstrap](const httplib::Request& req,
-                                                                      httplib::Response& res) {
-        try {
-            auto ns = req.path_params.at("namespace");
-            auto topic = req.path_params.at("topic");
-
-            std::string kafka_topic = ns + "." + topic;
-
-            deleteKafkaTopics(kafka_bootstrap, {kafka_topic});
-            createKafkaTopics(kafka_bootstrap, {
-                {kafka_topic, 1, 1}
-            });
-
-            json response = {{"status", "success"}, {"message", "Topic recreated"}};
-            res.set_content(response.dump(), "application/json");
-        } catch (const std::exception& e) {
-            json err = {{"status", "error"}, {"message", e.what()}};
-            res.status = 500;
+            json err = {{"code", "UPSTREAM_FAILED"}, {"message", e.what()}};
+            res.status = 502;
             res.set_content(err.dump(), "application/json");
         }
     });

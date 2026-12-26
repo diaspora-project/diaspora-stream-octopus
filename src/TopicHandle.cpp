@@ -93,7 +93,9 @@ OctopusTopicHandle::makeConsumer(std::string_view name,
         std::cerr << "[octopus:warning] MaxNumBatches ignored by consumer "
                   << "(use a MaxNumBatches of 0 to remove this message)" << std::endl;
     }
-    kconf["group.id"] = name;
+    // The Octopus service allows only consumer groups of the user's namespaces
+    kconf["group.id"] = m_driver->m_options.json().contains("octopus")
+        ? m_driver->kafkaTopicName(name) : std::string{name};
 
     // Create a consumer instance
     char errstr[512];

@@ -72,7 +72,7 @@ add an `"octopus"` object to the configuration:
     "namespace": "my-namespace",
     "octopus": {
         "subject": "my-subject-id",
-        "authorization": "my-auth-token",
+        "authorization": "Bearer my-globus-token",
         "url": "https://my-octopus-service.example.com"
     }
 }
@@ -80,7 +80,13 @@ add an `"octopus"` object to the configuration:
 
 When the `"octopus"` field is present, topic admin operations are routed through the
 Octopus REST API, while data-plane operations (produce, consume) still go directly
-through Kafka.
+through Kafka. The namespace then also prefixes the names of consumer groups, because
+the service gives access only to the groups of a user's namespaces.
+
+The Kafka cluster of the service uses AWS MSK IAM authentication. To connect to it,
+build the driver with `ENABLE_MSK=ON`, and add `"aws_msk_iam": {"region": "us-east-1"}`
+at the top level. The driver then gets temporary AWS keys from the service, and a new
+one before the old one ends.
 
 ### Fields
 
@@ -88,7 +94,7 @@ through Kafka.
 |---|---|---|
 | `subject` | Yes (or `subject_env`) | The subject identifier sent in the `subject` HTTP header. |
 | `subject_env` | Yes (or `subject`) | Name of an environment variable from which to read the subject value. |
-| `authorization` | Yes (or `authorization_env`) | The authorization token sent in the `authorization` HTTP header. |
+| `authorization` | Yes (or `authorization_env`) | The value of the `authorization` HTTP header: `Bearer ` and a Globus token for the service. |
 | `authorization_env` | Yes (or `authorization`) | Name of an environment variable from which to read the authorization value. |
 | `url` | No | Base URL of the Octopus service. Defaults to the production endpoint if omitted. |
 
@@ -113,5 +119,5 @@ and `subject_env`), the `_env` variant takes priority.
 
 ```bash
 export OCTOPUS_SUBJECT="my-subject-id"
-export OCTOPUS_AUTH="my-auth-token"
+export OCTOPUS_AUTH="Bearer my-globus-token"
 ```

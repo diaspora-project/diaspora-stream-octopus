@@ -25,6 +25,9 @@ class OctopusAdmin : public Admin {
     OctopusAdmin(const nlohmann::json& config, std::string ns,
                  std::string info_topic_prefix = "info_");
 
+    /// Returns a new temporary AWS key for Kafka
+    nlohmann::json createKey() const;
+
     void createTopics(const std::vector<TopicSpec>& topics) const override;
 
     bool topicExists(std::string_view name) const override;

@@ -114,7 +114,7 @@ When built with `ENABLE_MSK=ON`, the library supports AWS MSK IAM authentication
 - **Implementation**: Uses `AwsMskIamSigner` class to generate OAuth bearer tokens
 - **Automatic**: All `rd_kafka_t` instances automatically use authentication when configured
 - **Token Refresh**: Tokens are automatically refreshed by librdkafka (default 900s expiration)
-- **Credentials**: Uses AWS credentials from environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
+- **Credentials**: Uses temporary keys from the Octopus service if the configuration has an `"octopus"` object, and otherwise AWS credentials from environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
 
 Example configuration:
 ```json

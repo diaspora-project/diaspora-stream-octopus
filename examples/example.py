@@ -1,25 +1,22 @@
 import json
 import os
 import time
-from diaspora_event_sdk import Client as GlobusClient
+from diaspora_event_sdk import Client as GlobusClient, get_globus_app
 from diaspora_stream.api import Driver
 
-c = GlobusClient()
+app = get_globus_app()
+c = GlobusClient(app=app)
 key_result = c.create_key()
 region = "us-east-1"
-subject = c.subject_openid
-authorization = c.web_client.authorizer.get_authorization_header()
-namespace = f"ns-{subject.replace('-', '')[-12:]}"
+authorizer = c.authorizer or app.get_authorizer(c.resource_server)
 
 os.environ["AWS_REGION"] = region
-os.environ["AWS_SECRET_ACCESS_KEY"] = key_result["secret_key"]
-os.environ["AWS_ACCESS_KEY_ID"] = key_result["access_key"]
-os.environ["OCTOPUS_SUBJECT"] = subject
-os.environ["OCTOPUS_AUTHORIZATION"] = authorization
+os.environ["OCTOPUS_SUBJECT"] = c.subject_openid
+os.environ["OCTOPUS_AUTHORIZATION"] = authorizer.get_authorization_header()
 
 driver_config = {
     "kafka": {
-        "bootstrap.servers": key_result["endpoint"].split(",")
+        "bootstrap.servers": key_result["bootstrap_servers"].split(",")
     },
     "aws_msk_iam": {
         "region": region
@@ -28,7 +25,7 @@ driver_config = {
         "subject_env": "OCTOPUS_SUBJECT",
         "authorization_env": "OCTOPUS_AUTHORIZATION"
     },
-    "namespace": namespace
+    "namespace": c.namespace
 }
 
 driver = Driver(backend="octopus",
